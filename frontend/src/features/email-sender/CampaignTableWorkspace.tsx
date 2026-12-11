@@ -455,6 +455,19 @@ export function CampaignTable({
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
         transformOrigin={{ vertical: 'top', horizontal: 'right' }}
       >
+        {menuCampaign && buildCampaignPresentation(menuCampaign).primaryAction !== 'report' && (
+          <MenuItem
+            component={RouterLink}
+            to={`/campaign/${menuCampaign.id}`}
+            onClick={() => {
+              setMenuAnchor(null);
+              setMenuCampaign(null);
+            }}
+          >
+            <ListItemIcon><AssessmentOutlinedIcon fontSize="small" /></ListItemIcon>
+            <ListItemText>View report</ListItemText>
+          </MenuItem>
+        )}
         <MenuItem
           disabled={!menuCampaign || !canEditCampaign(menuCampaign.status) || deleting}
           onClick={() => {

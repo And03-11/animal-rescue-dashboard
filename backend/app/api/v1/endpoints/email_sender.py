@@ -24,6 +24,7 @@ from backend.app.services.gmail_service import GmailService
 from backend.app.services.credentials_manager import credentials_manager_instance
 from backend.app.services.email_sender_service import get_email_sender_service
 from backend.app.services.campaign_csv import read_csv_preview_rows, read_mapped_contacts
+from backend.app.services.campaign_delivery_report import build_campaign_delivery_report
 from backend.app.services.campaign_storage import (
     CampaignFileStorage,
     CampaignMutationLockedError,
@@ -1353,15 +1354,30 @@ def list_campaigns(
 @router.get("/sender/campaigns/{campaign_id}/details")
 def get_campaign_details(
     campaign_id: str,
-    current_user: str = Depends(get_current_user)
-    ):
+    current_user: str = Depends(get_current_user),
+    include_delivery: bool = False,
+):
     """
     Detalles de envíos por contacto.
     """
     storage = _get_campaign_storage()
     if not storage.campaign_exists(campaign_id):
         raise HTTPException(status_code=404, detail="Campaign not found")
-    return storage.get_campaign_details(campaign_id)
+    if not include_delivery:
+        return storage.get_campaign_details(campaign_id)
+
+    details = storage.load_campaign(campaign_id)
+    ledger = None
+    try:
+        ledger = get_email_sender_service().get_campaign_delivery_rows(campaign_id)
+    except Exception as error:
+        logger.warning("[%s] Campaign delivery ledger unavailable (%s)", campaign_id, type(error).__name__)
+    return {
+        "details": details,
+        "delivery": build_campaign_delivery_report(
+            storage, campaign_id, details, ledger,
+        ),
+    }
 
 
 @router.get("/sender/campaigns/{campaign_id}/report", response_model=Dict[str, Any])

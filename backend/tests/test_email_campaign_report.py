@@ -191,6 +191,72 @@ def test_authenticated_report_route_returns_tracking_aggregation(tmp_path, monke
     assert response.json()["recent_engagement"]
 
 
+def test_delivery_report_without_click_tracking_merges_legacy_sends_and_ledger(tmp_path, monkeypatch):
+    campaign_id = "Campaign_delivery"
+    storage = email_sender.CampaignFileStorage(
+        tmp_path / "campaign_data", tmp_path / "sent_logs", tmp_path / "campaign_targets",
+    )
+    storage.save_campaign(campaign_id, {
+        "id": campaign_id,
+        "status": "Completed with Errors",
+        "click_tracking_enabled": False,
+        "target_count": 5,
+        "sent_count_final": 2,
+        "suppressed_count_final": 1,
+        "completedAt": "2026-12-11T18:12:32",
+    })
+    storage.target_path(campaign_id).parent.mkdir(parents=True, exist_ok=True)
+    storage.target_path(campaign_id).write_text(
+        "Email\nA@example.org\nlegacy@example.org\nfailed@example.org\nskipped@example.org\nnew@example.org\n",
+        encoding="utf-8",
+    )
+    storage.append_sent_email(campaign_id, "a@example.org")
+    storage.append_sent_email(campaign_id, "LEGACY@example.org")
+    with closing(sqlite3.connect(storage.campaign_data_dir / ".gmail-pacing.sqlite3")) as db:
+        db.execute("CREATE TABLE sender (credential TEXT PRIMARY KEY, mailbox TEXT NOT NULL)")
+        db.execute("INSERT INTO sender VALUES (?, ?)", ("account.json", "sender@example.org"))
+        db.commit()
+
+    class ReportService:
+        def get_campaign_delivery_rows(self, requested_id):
+            assert requested_id == campaign_id
+            return [
+                {
+                    "recipient_email": "a@example.org",
+                    "status": "sent",
+                    "sender_account": "account.json",
+                    "sent_at": datetime(2026, 12, 11, 18, 10, tzinfo=timezone.utc),
+                },
+                {"recipient_email": "legacy@example.org", "status": "failed"},
+                {"recipient_email": "failed@example.org", "status": "failed"},
+            ]
+
+    monkeypatch.setattr(email_sender, "_get_campaign_storage", lambda: storage)
+    monkeypatch.setattr(email_sender, "get_email_sender_service", ReportService)
+    app = FastAPI()
+    app.dependency_overrides[get_current_user] = lambda: "admin@example.org"
+    app.include_router(email_sender.router, prefix="/api/v1")
+    client = TestClient(app)
+
+    path = f"/api/v1/sender/campaigns/{campaign_id}/details"
+    response = client.get(path, params={"include_delivery": True})
+    assert response.status_code == 200, response.text
+    report = response.json()["delivery"]
+    assert (report["audience"], report["sent"], report["failed"], report["suppressed"]) == (5, 2, 1, 1)
+    assert report["completed_at"] == "2026-12-11T18:12:32+00:00"
+    assert report["last_sent_at"] == "2026-12-11T18:10:00+00:00"
+    assert report["senders"] == [{"sender": "sender@example.org", "sent": 1}]
+    assert report["unattributed"] == 1
+    assert {row["email"]: row["outcome"] for row in report["contacts"]} == {
+        "A@example.org": "sent",
+        "legacy@example.org": "sent",
+        "failed@example.org": "failed",
+        "skipped@example.org": "unconfirmed",
+        "new@example.org": "unconfirmed",
+    }
+    assert "delivery" not in client.get(path).json()
+
+
 def test_paginated_campaign_list_uses_one_bulk_summary_call(tmp_path, monkeypatch):
     campaign_data = tmp_path / "campaign_data"
     sent_logs = tmp_path / "sent_logs"
@@ -246,6 +312,9 @@ def test_paginated_campaign_list_uses_one_bulk_summary_call(tmp_path, monkeypatc
     assert set(calls[0]) == {"Campaign_one", "Campaign_two"}
     assert all(item["performance"]["human_click_rate"] == 50.0 for item in page["items"])
 import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

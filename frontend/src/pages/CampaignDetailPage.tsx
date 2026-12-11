@@ -28,6 +28,7 @@ import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import apiClient from '../api/axiosConfig';
 import { EmailPreview } from '../components/EmailPreview';
 import { isAbortError } from '../features/email-sender/apiErrors';
+import { CampaignDeliverySection } from '../features/email-sender/CampaignDeliverySection';
 import {
   buildCampaignReportCards,
   buildCampaignReportVisibility,
@@ -76,7 +77,7 @@ export const CampaignDetailPage = () => {
     try {
       const detailsResponse = await apiClient.get<CampaignDetailsResponse>(
         `/sender/campaigns/${campaignId}/details`,
-        { signal },
+        { signal, params: { include_delivery: true } },
       );
       if (signal?.aborted || requestId !== campaignRequestSequenceRef.current) return;
       setDetailsData(detailsResponse.data);
@@ -157,13 +158,14 @@ export const CampaignDetailPage = () => {
   }, [fetchCampaign, shouldRefreshCampaignReport]);
 
   const details = detailsData?.details;
+  const delivery = detailsData?.delivery;
   const reportVisibility = buildCampaignReportVisibility(
     details?.click_tracking_enabled,
     report !== null,
   );
   const cards = useMemo(
-    () => (report ? buildCampaignReportCards(report.summary) : []),
-    [report],
+    () => (report ? buildCampaignReportCards(report.summary).filter((card) => !delivery || card.label !== 'Sent') : []),
+    [report, delivery],
   );
 
   if (loading) {
@@ -224,6 +226,8 @@ export const CampaignDetailPage = () => {
         </Box>
       </Stack>
 
+      {delivery && <CampaignDeliverySection key={campaignId} delivery={delivery} />}
+
       {!reportVisibility.trackingEnabled && (
         <Alert severity="info" sx={{ mb: 2.5 }}>
           Donation click tracking was off for this campaign. No landing or human-click engagement was collected.
@@ -242,7 +246,7 @@ export const CampaignDetailPage = () => {
               gridTemplateColumns: {
                 xs: '1fr',
                 sm: 'repeat(2, minmax(0, 1fr))',
-                lg: 'repeat(5, minmax(0, 1fr))',
+                lg: `repeat(${cards.length}, minmax(0, 1fr))`,
               },
               gap: 2,
               mb: 3,

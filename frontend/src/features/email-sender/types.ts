@@ -183,5 +183,28 @@ export interface CampaignDetails {
 
 export interface CampaignDetailsResponse {
   details: CampaignDetails;
-  contacts: CampaignContact[];
+  contacts?: CampaignContact[];
+  delivery?: CampaignDeliveryReport;
+}
+
+export type CampaignDeliveryOutcome = 'sent' | 'failed' | 'suppressed' | 'pending' | 'unconfirmed';
+
+export interface CampaignDeliveryReport {
+  audience: number;
+  sent: number;
+  failed: number | null;
+  suppressed: number | null;
+  scheduled_at: string | null;
+  first_sent_at: string | null;
+  last_sent_at: string | null;
+  completed_at: string | null;
+  ledger_available: boolean;
+  unattributed: number;
+  senders: { sender: string; sent: number }[];
+  contacts: {
+    email: string;
+    outcome: CampaignDeliveryOutcome;
+    sender: string | null;
+    sent_at: string | null;
+  }[];
 }
