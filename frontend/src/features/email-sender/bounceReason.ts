@@ -47,6 +47,6 @@ export function explainBounceReason(reason?: BounceReason): string {
     ?? statusExplanations[enhancedReply?.[1] ?? '']
     ?? (refused ? messageRejected : statusExplanations[status ?? ''])
     ?? (status === '4.7.0' || status === '5.7.0' ? unspecifiedPolicyIssue : undefined)
-    ?? (status === '5.0.0' ? 'Fallo permanente de entrega, motivo no especificado' : undefined)
+    ?? (status === '5.0.0' ? 'Permanent delivery failure, reason unspecified.' : undefined)
     ?? 'The mail server did not specify a clear reason.';
 }

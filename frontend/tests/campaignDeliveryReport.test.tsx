@@ -20,9 +20,9 @@ it.each([
   ['5.7.0', '550-5.7.26 Unauthenticated email', 'The sender’s email authentication did not pass.'],
   ['5.1.1', '554 Message not allowed - [PH01]', 'The mail server refused this message.'],
   ['4.7.0', '421 Try again later, sending rate limited', 'The mail provider limited the rate of sending.'],
-  ['5.0.0', null, 'Fallo permanente de entrega, motivo no especificado'],
-  ['5.0.0', '550 Requested action not taken', 'Fallo permanente de entrega, motivo no especificado'],
-  ['5.0.0', '550 Sender address not found', 'Fallo permanente de entrega, motivo no especificado'],
+  ['5.0.0', null, 'Permanent delivery failure, reason unspecified.'],
+  ['5.0.0', '550 Requested action not taken', 'Permanent delivery failure, reason unspecified.'],
+  ['5.0.0', '550 Sender address not found', 'Permanent delivery failure, reason unspecified.'],
   ['5.0.0', '550 5.0.0 Message blocked', 'The mail server refused this message.'],
   [null, null, 'The mail server did not specify a clear reason.'],
 ])('explains DSN %s and response %s conservatively', (status_code, diagnostic, expected) => {
@@ -113,14 +113,14 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
     expect(post).toHaveBeenCalledOnce();
     expect(contacts.textContent).toContain('person@example.org');
     expect(contacts.textContent).toContain('Bounced');
-    expect(contacts.textContent).toContain('Fallo permanente de entrega, motivo no especificado');
+    expect(contacts.textContent).toContain('Permanent delivery failure, reason unspecified.');
     expect(contacts.textContent).toContain('DSN 5.0.0');
     expect(contacts.textContent).not.toContain('legacy@example.org');
     expect(container.textContent).not.toContain('Refresh bounces to load the reasons');
 
     selectOutcome('Sent');
     expect(contacts.textContent).not.toContain('person@example.org');
-    expect(contacts.textContent).not.toContain('Fallo permanente de entrega');
+    expect(contacts.textContent).not.toContain('Permanent delivery failure');
     expect(contacts.textContent).toContain('legacy@example.org');
 
     selectOutcome('All outcomes');
