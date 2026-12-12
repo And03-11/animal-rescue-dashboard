@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from typing import Any, Iterable
+from typing import Any, Iterable, TypedDict
 
 import httplib2
 from google.auth.transport.requests import Request
@@ -29,12 +29,42 @@ from backend.app.services.gmail_service import resolve_gmail_token_path
 logger = logging.getLogger(__name__)
 GMAIL_BOUNCE_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 _MESSAGE_ID = re.compile(r"<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~@-]+>")
+_FAILURE_STATUS = re.compile(r"[45]\.[0-9]{1,3}\.[0-9]{1,3}")
+_MAX_DIAGNOSTIC_LENGTH = 512
 _LEASE_SECONDS = 25 * 60
 _MAX_NOTICES = 250
 _MAX_MAILBOX_SECONDS = 150
 
 
-def parse_failed_notice(raw: bytes) -> tuple[str, set[str]] | None:
+class BounceReason(TypedDict):
+    status_code: str | None
+    diagnostic: str | None
+
+
+def _bounce_reason(block: Message) -> BounceReason:
+    status = str(block.get("Status", "")).strip()
+    diagnostic = str(block.get("Diagnostic-Code", ""))
+    _, separator, response = diagnostic.partition(";")
+    if separator:
+        diagnostic = response
+    diagnostic = " ".join("".join(c for c in diagnostic if c.isprintable() or c.isspace()).split())
+    if len(diagnostic) > _MAX_DIAGNOSTIC_LENGTH:
+        diagnostic = diagnostic[:_MAX_DIAGNOSTIC_LENGTH - 1].rstrip() + "…"
+    return {
+        "status_code": status if _FAILURE_STATUS.fullmatch(status) else None,
+        "diagnostic": diagnostic or None,
+    }
+
+
+def _record_bounce(reasons: dict[str, BounceReason], email: str, reason: BounceReason) -> None:
+    previous = reasons.get(email)
+    if previous is None or (bool(reason["diagnostic"]), bool(reason["status_code"])) > (
+        bool(previous["diagnostic"]), bool(previous["status_code"]),
+    ):
+        reasons[email] = reason
+
+
+def parse_failed_notice(raw: bytes) -> tuple[str, dict[str, BounceReason]] | None:
     message = BytesParser(policy=policy.default).parsebytes(raw)
     if message.get_content_type() != "multipart/report" or message.get_param("report-type") != "delivery-status":
         return None
@@ -43,7 +73,7 @@ def parse_failed_notice(raw: bytes) -> tuple[str, set[str]] | None:
         return None
 
     original_ids = set()
-    recipients = set()
+    recipients: dict[str, BounceReason] = {}
     for part in parts:
         mime_type = part.get_content_type()
         payload = part.get_payload()
@@ -60,7 +90,7 @@ def parse_failed_notice(raw: bytes) -> tuple[str, set[str]] | None:
                 address = str(block.get("Original-Recipient") or block.get("Final-Recipient") or "")
                 kind, _, email = address.partition(";")
                 if kind.strip().casefold() in {"rfc822", "utf-8"} and email.strip():
-                    recipients.add(email.strip().strip("<>").casefold())
+                    _record_bounce(recipients, email.strip().strip("<>").casefold(), _bounce_reason(block))
     if len(original_ids) != 1 or not recipients:
         return None
     message_id = next(iter(original_ids))
@@ -88,8 +118,8 @@ def _gmail_reader(credential: str):
 def _scan_mailbox(
     account: str, path: str | None, expected_mailbox: str | None,
     deliveries: dict[str, tuple[str, datetime]],
-) -> tuple[set[str], int, bool]:
-    failures: set[str] = set()
+) -> tuple[dict[str, BounceReason], int, bool]:
+    failures: dict[str, BounceReason] = {}
     if not path:
         return failures, 0, False
 
@@ -138,7 +168,7 @@ def _scan_mailbox(
                         continue
                     email, sent_at = deliveries[ids[0]]
                     if email in recipients and int(item["internalDate"]) >= int(sent_at.timestamp() * 1000):
-                        failures.add(email)
+                        _record_bounce(failures, email, recipients[email])
                 page = response.get("nextPageToken")
                 if not page:
                     return failures, len(deliveries), True
@@ -177,13 +207,20 @@ def scan_campaign_bounces(
             for account, deliveries in by_account.items()
         ]
         results = [scan.result() for scan in scans]
-    failures = set().union(*(matched for matched, _, _ in results))
+    failures: dict[str, BounceReason] = {}
+    for matched, _, _ in results:
+        for email, reason in matched.items():
+            _record_bounce(failures, email, reason)
+    reasons_by_delivery_id = {
+        delivery_ids_by_email[email]: reason
+        for email, reason in failures.items()
+        if email in delivery_ids_by_email
+    }
     covered = sum(checked for _, checked, _ in results)
     return {
         "confirmed": len(failures) if failures or covered or accepted == 0 else None,
-        "bounced_delivery_ids": sorted(
-            delivery_ids_by_email[email] for email in failures if email in delivery_ids_by_email
-        ),
+        "bounced_delivery_ids": sorted(reasons_by_delivery_id),
+        "bounce_reasons_by_delivery_id": reasons_by_delivery_id,
         "covered": covered,
         "accepted": accepted,
         "unavailable_accounts": sum(not checked for _, _, checked in results),

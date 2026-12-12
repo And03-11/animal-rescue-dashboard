@@ -4,11 +4,25 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import apiClient from '../src/api/axiosConfig';
 import { CampaignDetailPage } from '../src/pages/CampaignDetailPage';
+import { explainBounceReason } from '../src/features/email-sender/bounceReason';
 import type { CampaignDetailsResponse } from '../src/features/email-sender/types';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it('filters and searches contacts by confirmed bounce without click tracking', async () => {
+it.each([
+  ['5.1.1', null, 'The recipient’s email address was not found.'],
+  ['4.2.2', null, 'The mailbox is full.'],
+  ['5.7.0', '550-5.7.26 Unauthenticated email', 'The sender’s email authentication did not pass.'],
+  ['5.1.1', '554 Message not allowed - [PH01]', 'The mail server refused this message.'],
+  ['4.7.0', '421 Try again later, sending rate limited', 'The mail provider limited the rate of sending.'],
+  ['5.0.0', '550 Requested action not taken', 'The mail server did not specify a clear reason.'],
+  ['5.0.0', '550 Sender address not found', 'The mail server did not specify a clear reason.'],
+  [null, null, 'The mail server did not specify a clear reason.'],
+])('explains DSN %s and response %s conservatively', (status_code, diagnostic, expected) => {
+  expect(explainBounceReason({ status_code, diagnostic })).toBe(expected);
+});
+
+it('loads bounce reasons for a saved report and identifies the matching contact', async () => {
   const finished = '2026-12-11T18:12:32Z';
   const data: CampaignDetailsResponse = {
     details: { status: 'Completed', click_tracking_enabled: false, campaign_name: 'Test report' },
@@ -30,13 +44,19 @@ it('filters and searches contacts by confirmed bounce without click tracking', a
       ],
     },
   };
-  const snapshot = { confirmed: 1, covered: 1, accepted: 2, unavailable_accounts: 1, checked_at: finished };
+  const snapshot = {
+    confirmed: 1, covered: 1, accepted: 2, unavailable_accounts: 1, checked_at: finished,
+    bounced_delivery_ids: ['bounced-id'],
+  };
   let refreshed = false;
   const get = vi.spyOn(apiClient, 'get').mockImplementation(async (url) => ({
     data: url.endsWith('/bounce-report') ? {
       running: false,
       failed: false,
-      snapshot: refreshed ? { ...snapshot, bounced_delivery_ids: ['bounced-id'] } : snapshot,
+      snapshot: refreshed ? {
+        ...snapshot,
+        bounce_reasons_by_delivery_id: { 'bounced-id': { status_code: '5.1.1', diagnostic: '550 Address not found' } },
+      } : snapshot,
     } : data,
   }));
   const post = vi.spyOn(apiClient, 'post').mockImplementation(async () => {
@@ -76,7 +96,8 @@ it('filters and searches contacts by confirmed bounce without click tracking', a
 
     const contacts = container.querySelector('table[aria-label="Campaign contacts"]')!;
     selectOutcome('Bounced');
-    expect(contacts.textContent).toContain('Check Gmail or refresh bounces');
+    expect(contacts.textContent).toContain('person@example.org');
+    expect(container.textContent).toContain('Refresh bounces to load the reasons');
 
     const refresh = Array.from(container.querySelectorAll('button'))
       .find((button) => button.textContent === 'Refresh bounces')!;
@@ -85,10 +106,14 @@ it('filters and searches contacts by confirmed bounce without click tracking', a
     expect(post).toHaveBeenCalledOnce();
     expect(contacts.textContent).toContain('person@example.org');
     expect(contacts.textContent).toContain('Bounced');
+    expect(contacts.textContent).toContain('The recipient’s email address was not found.');
+    expect(contacts.textContent).toContain('DSN 5.1.1 · 550 Address not found');
     expect(contacts.textContent).not.toContain('legacy@example.org');
+    expect(container.textContent).not.toContain('Refresh bounces to load the reasons');
 
     selectOutcome('Sent');
     expect(contacts.textContent).not.toContain('person@example.org');
+    expect(contacts.textContent).not.toContain('Address not found');
     expect(contacts.textContent).toContain('legacy@example.org');
 
     selectOutcome('All outcomes');

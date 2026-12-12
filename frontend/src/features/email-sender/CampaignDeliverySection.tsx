@@ -17,7 +17,8 @@ import {
   Typography,
 } from '@mui/material';
 import Grid from '@mui/material/Grid';
-import { CampaignBounceMetric } from './CampaignBounceMetric';
+import { CampaignBounceMetric, type BounceReason, type BounceSnapshot } from './CampaignBounceMetric';
+import { explainBounceReason } from './bounceReason';
 import type { CampaignDeliveryOutcome, CampaignDeliveryReport } from './types';
 
 type ContactOutcome = CampaignDeliveryOutcome | 'bounced';
@@ -41,15 +42,28 @@ function formatTime(value: string | null): string {
   return value ? costaRicaTime.format(new Date(value)) : '—';
 }
 
+function BounceReasonDetails({ reason }: { reason?: BounceReason }) {
+  const status = reason?.status_code ? `DSN ${reason.status_code}` : null;
+  const details = [status, reason?.diagnostic].filter(Boolean).join(' · ');
+  return (
+    <Stack spacing={0.25} sx={{ mt: 0.5, maxWidth: '38ch', overflowWrap: 'anywhere' }}>
+      <Typography variant="body2">{explainBounceReason(reason)}</Typography>
+      {details && <Typography variant="caption" color="text.secondary">{details}</Typography>}
+    </Stack>
+  );
+}
+
 export function CampaignDeliverySection({ campaignId, delivery }: {
   campaignId: string;
   delivery: CampaignDeliveryReport;
 }) {
   const [emailSearch, setEmailSearch] = useState('');
   const [outcome, setOutcome] = useState<ContactOutcome | 'all'>('all');
-  const [bouncedDeliveryIds, setBouncedDeliveryIds] = useState<string[] | null>(null);
+  const [bounceSnapshot, setBounceSnapshot] = useState<BounceSnapshot | null>(null);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
+  const bouncedDeliveryIds = bounceSnapshot?.bounced_delivery_ids ?? null;
+  const bounceReasons = bounceSnapshot?.bounce_reasons_by_delivery_id;
 
   const contacts = useMemo(() => {
     const search = emailSearch.trim().toLowerCase();
@@ -103,7 +117,7 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
             <CampaignBounceMetric
               campaignId={campaignId}
               sent={delivery.sent}
-              onBouncedDeliveryIdsChange={setBouncedDeliveryIds}
+              onSnapshotChange={setBounceSnapshot}
             />
           </Grid>
         </Grid>
@@ -177,6 +191,11 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                   ))}
                 </TextField>
               </Stack>
+              {outcome === 'bounced' && bouncedDeliveryIds?.length && !bounceReasons ? (
+                <Typography variant="caption" color="text.secondary">
+                  Refresh bounces to load the reasons for this report.
+                </Typography>
+              ) : null}
             </Stack>
             <TableContainer sx={{ maxHeight: 420 }}>
               <Table size="small" stickyHeader aria-label="Campaign contacts">
@@ -203,6 +222,9 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                             : contact.outcome === 'bounced' || contact.outcome === 'failed' ? 'error' : 'default'}
                           variant="outlined"
                         />
+                        {contact.outcome === 'bounced' && contact.delivery_id && bounceReasons && (
+                          <BounceReasonDetails reason={bounceReasons[contact.delivery_id]} />
+                        )}
                       </TableCell>
                       <TableCell>{contact.sender ?? '—'}</TableCell>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatTime(contact.sent_at)}</TableCell>

@@ -13,7 +13,9 @@ from backend.app.scripts import authorize_bounce_reader
 from backend.app.services import campaign_bounces
 
 
-def notice(message_id, *, action="failed", recipient="recipient@example.org"):
+def notice(message_id, *, action="failed", recipient="recipient@example.org",
+           status="5.1.1", diagnostic=None, extra_recipient=""):
+    diagnostic_field = f"\nDiagnostic-Code: smtp; {diagnostic}" if diagnostic else ""
     return f"""From: Mail Delivery Subsystem <mailer-daemon@example.org>
 Content-Type: multipart/report; report-type=delivery-status; boundary=dsn
 
@@ -28,7 +30,7 @@ Reporting-MTA: dns; mx.example.org
 
 Final-Recipient: rfc822; {recipient}
 Action: {action}
-Status: 5.1.1
+Status: {status}{diagnostic_field}{extra_recipient}
 
 --dsn
 Content-Type: text/rfc822-headers
@@ -42,10 +44,32 @@ Subject: A subject shared by two campaigns
 
 def test_only_final_failures_with_the_original_message_id_are_parsed():
     assert campaign_bounces.parse_failed_notice(notice("one@example.org")) == (
-        "<one@example.org>", {"recipient@example.org"},
+        "<one@example.org>", {"recipient@example.org": {"status_code": "5.1.1", "diagnostic": None}},
     )
     assert campaign_bounces.parse_failed_notice(notice("one@example.org", action="delayed")) is None
     assert campaign_bounces.parse_failed_notice(b"Subject: Undelivered\n\nrecipient@example.org") is None
+
+
+def test_parses_recipient_specific_status_and_folded_diagnostic():
+    raw = notice("one@example.org", diagnostic="550 5.1.1 Address\n not found", extra_recipient=(
+        "\n\nOriginal-Recipient: rfc822; second@example.org"
+        "\nFinal-Recipient: rfc822; forwarded@example.org"
+        "\nAction: failed\nStatus: 4.2.2\nDiagnostic-Code: smtp; 452 Mailbox full"
+    ))
+    assert campaign_bounces.parse_failed_notice(raw) == ("<one@example.org>", {
+        "recipient@example.org": {"status_code": "5.1.1", "diagnostic": "550 5.1.1 Address not found"},
+        "second@example.org": {"status_code": "4.2.2", "diagnostic": "452 Mailbox full"},
+    })
+
+
+def test_limits_diagnostic_and_ignores_unusable_status():
+    result = campaign_bounces.parse_failed_notice(notice(
+        "one@example.org", status="unspecified", diagnostic="550 " + "x" * 550,
+    ))
+    assert result is not None
+    reason = result[1]["recipient@example.org"]
+    assert reason["status_code"] is None
+    assert reason["diagnostic"] == "550 " + "x" * 507 + "…"
 
 
 def test_duplicate_notices_count_once_and_other_campaign_ids_do_not_count(monkeypatch):
@@ -73,8 +97,11 @@ def test_duplicate_notices_count_once_and_other_campaign_ids_do_not_count(monkey
             return Request({"messages": [{"id": key} for key in ("one", "duplicate", "old")]})
 
         def get(self, id, **_kwargs):
+            diagnostic = {"old": "550 Old reason", "duplicate": "550 Current reason"}.get(id)
             return Request({
-                "raw": base64.urlsafe_b64encode(notice(wrong if id == "old" else matched)).decode(),
+                "raw": base64.urlsafe_b64encode(notice(
+                    wrong if id == "old" else matched, diagnostic=diagnostic,
+                )).decode(),
                 "internalDate": "2000000000000",
             })
 
@@ -90,6 +117,9 @@ def test_duplicate_notices_count_once_and_other_campaign_ids_do_not_count(monkey
     result = campaign_bounces.scan_campaign_bounces(rows, 3, {"a": "fake-path"}, {})
     assert (result["confirmed"], result["covered"], result["accepted"], result["unavailable_accounts"]) == (1, 1, 3, 1)
     assert result["bounced_delivery_ids"] == [str(bounced_id)]
+    assert result["bounce_reasons_by_delivery_id"] == {
+        str(bounced_id): {"status_code": "5.1.1", "diagnostic": "550 Current reason"},
+    }
 
 
 def test_shared_scan_keeps_last_result_and_prevents_a_second_concurrent_scan(tmp_path):
@@ -115,9 +145,11 @@ def test_report_refresh_saves_results_shared_with_a_later_report_view(tmp_path, 
     monkeypatch.setattr(email_sender, "_get_campaign_storage", lambda: storage)
     monkeypatch.setattr(email_sender, "get_email_sender_service", lambda: service)
     monkeypatch.setattr(email_sender, "get_credentials_manager", lambda: manager)
+    reasons = {"bounced-id": {"status_code": None, "diagnostic": "550 Mailbox unavailable"}}
     monkeypatch.setattr(email_sender, "scan_campaign_bounces", lambda _rows, sent, *_args: {
         "confirmed": 1, "accepted": sent, "covered": 1, "unavailable_accounts": 1,
         "bounced_delivery_ids": ["bounced-id"],
+        "bounce_reasons_by_delivery_id": reasons,
     })
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: "admin@example.org"
@@ -132,6 +164,7 @@ def test_report_refresh_saves_results_shared_with_a_later_report_view(tmp_path, 
     assert client.get(path).json()["snapshot"] == {
         "confirmed": 1, "accepted": 3, "covered": 1, "unavailable_accounts": 1,
         "bounced_delivery_ids": ["bounced-id"],
+        "bounce_reasons_by_delivery_id": reasons,
     }
 
 

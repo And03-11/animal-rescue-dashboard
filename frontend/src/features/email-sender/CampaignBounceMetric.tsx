@@ -2,17 +2,25 @@ import { useEffect, useState } from 'react';
 import { Button, Stack, Typography } from '@mui/material';
 import apiClient from '../../api/axiosConfig';
 
+export interface BounceReason {
+  status_code: string | null;
+  diagnostic: string | null;
+}
+
+export interface BounceSnapshot {
+  confirmed: number | null;
+  covered: number;
+  accepted: number;
+  unavailable_accounts: number;
+  checked_at: string;
+  bounced_delivery_ids?: string[];
+  bounce_reasons_by_delivery_id?: Record<string, BounceReason>;
+}
+
 interface BounceReport {
   running: boolean;
   failed: boolean;
-  snapshot: {
-    confirmed: number | null;
-    covered: number;
-    accepted: number;
-    unavailable_accounts: number;
-    checked_at: string;
-    bounced_delivery_ids?: string[];
-  } | null;
+  snapshot: BounceSnapshot | null;
 }
 
 const checkedTime = new Intl.DateTimeFormat('en-US', {
@@ -21,10 +29,10 @@ const checkedTime = new Intl.DateTimeFormat('en-US', {
   timeStyle: 'short',
 });
 
-export function CampaignBounceMetric({ campaignId, sent, onBouncedDeliveryIdsChange }: {
+export function CampaignBounceMetric({ campaignId, sent, onSnapshotChange }: {
   campaignId: string;
   sent: number;
-  onBouncedDeliveryIdsChange: (ids: string[] | null) => void;
+  onSnapshotChange: (snapshot: BounceSnapshot | null) => void;
 }) {
   const endpoint = `/sender/campaigns/${encodeURIComponent(campaignId)}/bounce-report`;
   const [report, setReport] = useState<BounceReport | null>(null);
@@ -42,7 +50,7 @@ export function CampaignBounceMetric({ campaignId, sent, onBouncedDeliveryIdsCha
         const response = await apiClient.get<BounceReport>(endpoint, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setReport(response.data);
-        onBouncedDeliveryIdsChange(response.data.snapshot?.bounced_delivery_ids ?? null);
+        onSnapshotChange(response.data.snapshot);
         setError(false);
         if (response.data.running) nextPoll = window.setTimeout(load, 5000);
       } catch {
@@ -57,7 +65,7 @@ export function CampaignBounceMetric({ campaignId, sent, onBouncedDeliveryIdsCha
       controller.abort();
       window.clearTimeout(nextPoll);
     };
-  }, [endpoint, refresh, hasSends, onBouncedDeliveryIdsChange]);
+  }, [endpoint, refresh, hasSends, onSnapshotChange]);
 
   async function start() {
     setRequesting(true);
