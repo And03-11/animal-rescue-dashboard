@@ -11,7 +11,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 it.each([
   ['5.1.1', null, 'The recipient’s email address was not found.'],
+  ['5.1.2', null, 'The recipient’s domain does not exist or cannot receive email.'],
+  ['5.1.2', '521 5.1.2 Domain does not exist: test.local', 'The recipient’s email domain does not exist.'],
   ['4.2.2', null, 'The mailbox is full.'],
+  ['5.7.0', null, 'The server reported a security or policy issue without specifying the rule.'],
+  ['5.7.0', '550 rout-501: block by override', 'A mail server rule blocked delivery.'],
+  ['5.7.0', '550 5.7.0 Message blocked', 'The mail server refused this message.'],
   ['5.7.0', '550-5.7.26 Unauthenticated email', 'The sender’s email authentication did not pass.'],
   ['5.1.1', '554 Message not allowed - [PH01]', 'The mail server refused this message.'],
   ['4.7.0', '421 Try again later, sending rate limited', 'The mail provider limited the rate of sending.'],
