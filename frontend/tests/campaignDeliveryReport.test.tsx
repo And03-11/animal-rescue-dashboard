@@ -29,13 +29,13 @@ it.each([
   expect(explainBounceReason({ status_code, diagnostic })).toBe(expected);
 });
 
-it('loads bounce reasons for a saved report and identifies the matching contact', async () => {
+it('loads new bounce types and surfaces the typo review from a saved report', async () => {
   const finished = '2026-12-11T18:12:32Z';
   const data: CampaignDetailsResponse = {
     details: { status: 'Completed', click_tracking_enabled: false, campaign_name: 'Test report' },
     delivery: {
-      audience: 2,
-      sent: 2,
+      audience: 3,
+      sent: 3,
       failed: 0,
       suppressed: 0,
       scheduled_at: null,
@@ -44,16 +44,17 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
       completed_at: finished,
       ledger_available: true,
       unattributed: 1,
-      senders: [{ sender: 'sender@example.org', sent: 1 }],
+      senders: [{ sender: 'sender@example.org', sent: 2 }],
       contacts: [
         { delivery_id: 'bounced-id', email: 'person@example.org', outcome: 'sent', sender: 'sender@example.org', sent_at: finished },
+        { delivery_id: 'typo-id', email: 'reader@gmial.com', outcome: 'sent', sender: 'sender@example.org', sent_at: finished },
         { email: 'legacy@example.org', outcome: 'sent', sender: null, sent_at: null },
       ],
     },
   };
   const snapshot = {
-    confirmed: 1, covered: 1, accepted: 2, unavailable_accounts: 1, checked_at: finished,
-    bounced_delivery_ids: ['bounced-id'],
+    confirmed: 2, covered: 2, accepted: 3, unavailable_accounts: 1, checked_at: finished,
+    bounced_delivery_ids: ['bounced-id', 'typo-id'],
   };
   let refreshed = false;
   const get = vi.spyOn(apiClient, 'get').mockImplementation(async (url) => ({
@@ -62,7 +63,10 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
       failed: false,
       snapshot: refreshed ? {
         ...snapshot,
-        bounce_reasons_by_delivery_id: { 'bounced-id': { status_code: '5.0.0', diagnostic: null } },
+        bounce_reasons_by_delivery_id: {
+          'bounced-id': { status_code: '5.0.0', diagnostic: null, bounce_type: 'unknown' },
+          'typo-id': { status_code: '5.1.2', diagnostic: null, bounce_type: 'hard', suggested_email: 'reader@gmail.com' },
+        },
       } : snapshot,
     } : data,
   }));
@@ -74,8 +78,8 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
   document.body.appendChild(container);
   const root = createRoot(container);
 
-  function selectOutcome(label: string) {
-    const field = container.querySelector('[role="combobox"]')!;
+  function selectFilter(label: string, index = 0) {
+    const field = container.querySelectorAll('[role="combobox"]')[index];
     act(() => field.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
     const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
       .find((item) => item.textContent === label);
@@ -96,13 +100,13 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
     }));
     expect(container.textContent).toContain('Sender not recorded');
     expect(container.textContent).toContain('Confirmed bounces');
-    expect(container.textContent).toContain('1 of 2 sends checked');
+    expect(container.textContent).toContain('2 of 3 sends checked');
     expect(container.textContent).toContain('12:12:32 PM');
     expect(container.textContent).toContain('person@example.org');
     expect(container.textContent).toContain('legacy@example.org');
 
     const contacts = container.querySelector('table[aria-label="Campaign contacts"]')!;
-    selectOutcome('Bounced');
+    selectFilter('Bounced');
     expect(contacts.textContent).toContain('person@example.org');
     expect(container.textContent).toContain('Refresh bounces to load the reasons');
 
@@ -112,18 +116,31 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
 
     expect(post).toHaveBeenCalledOnce();
     expect(contacts.textContent).toContain('person@example.org');
-    expect(contacts.textContent).toContain('Bounced');
+    expect(contacts.textContent).toContain('Unknown Bounce');
     expect(contacts.textContent).toContain('Permanent delivery failure, reason unspecified.');
     expect(contacts.textContent).toContain('DSN 5.0.0');
     expect(contacts.textContent).not.toContain('legacy@example.org');
     expect(container.textContent).not.toContain('Refresh bounces to load the reasons');
 
-    selectOutcome('Sent');
+    expect(container.textContent).toContain('1 possible email typo found.');
+    const review = Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Review suggestions')!;
+    act(() => review.click());
+    expect(contacts.textContent).toContain('Hard Bounce');
+    expect(contacts.textContent).toContain('reader@gmial.com');
+    expect(contacts.textContent).toContain('Suggested email: reader@gmail.com');
+    expect(contacts.textContent).not.toContain('person@example.org');
+
+    selectFilter('Unknown Bounce', 1);
+    expect(contacts.textContent).toContain('person@example.org');
+    expect(contacts.textContent).not.toContain('reader@gmial.com');
+
+    selectFilter('Sent');
     expect(contacts.textContent).not.toContain('person@example.org');
     expect(contacts.textContent).not.toContain('Permanent delivery failure');
     expect(contacts.textContent).toContain('legacy@example.org');
 
-    selectOutcome('All outcomes');
+    selectFilter('All outcomes');
     const search = container.querySelector<HTMLInputElement>('input[type="text"]')!;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     act(() => {

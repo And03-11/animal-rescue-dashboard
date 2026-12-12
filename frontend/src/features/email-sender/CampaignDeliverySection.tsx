@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   Alert,
   Box,
+  Button,
   Chip,
   MenuItem,
   Paper,
@@ -17,7 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 import Grid from '@mui/material/Grid';
-import { CampaignBounceMetric, type BounceReason, type BounceSnapshot } from './CampaignBounceMetric';
+import { CampaignBounceMetric, type BounceReason, type BounceSnapshot, type BounceType } from './CampaignBounceMetric';
 import { explainBounceReason } from './bounceReason';
 import type { CampaignDeliveryOutcome, CampaignDeliveryReport } from './types';
 
@@ -32,6 +33,13 @@ const outcomeLabels: Record<ContactOutcome, string> = {
   unconfirmed: 'No recorded outcome',
 };
 
+const bounceLabels: Record<BounceType, string> = {
+  hard: 'Hard Bounce',
+  soft: 'Soft Bounce',
+  policy: 'Policy Block',
+  unknown: 'Unknown Bounce',
+};
+
 const costaRicaTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Costa_Rica',
   dateStyle: 'short',
@@ -42,13 +50,19 @@ function formatTime(value: string | null): string {
   return value ? costaRicaTime.format(new Date(value)) : '—';
 }
 
-function BounceReasonDetails({ reason }: { reason?: BounceReason }) {
-  const status = reason?.status_code ? `DSN ${reason.status_code}` : null;
-  const details = [status, reason?.diagnostic].filter(Boolean).join(' · ');
+function BounceReasonDetails({ reason }: { reason: BounceReason }) {
+  const status = reason.status_code ? `DSN ${reason.status_code}` : null;
+  const details = [status, reason.diagnostic].filter(Boolean).join(' · ');
   return (
     <Stack spacing={0.25} sx={{ mt: 0.5, maxWidth: '38ch', overflowWrap: 'anywhere' }}>
       <Typography variant="body2">{explainBounceReason(reason)}</Typography>
       {details && <Typography variant="caption" color="text.secondary">{details}</Typography>}
+      {reason.suggested_email && (
+        <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>
+          <strong>Possible Email Typo</strong><br />
+          Suggested email: {reason.suggested_email}
+        </Typography>
+      )}
     </Stack>
   );
 }
@@ -59,22 +73,36 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
 }) {
   const [emailSearch, setEmailSearch] = useState('');
   const [outcome, setOutcome] = useState<ContactOutcome | 'all'>('all');
+  const [bounceFilter, setBounceFilter] = useState<BounceType | 'all' | 'typo'>('all');
   const [bounceSnapshot, setBounceSnapshot] = useState<BounceSnapshot | null>(null);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const bouncedDeliveryIds = bounceSnapshot?.bounced_delivery_ids ?? null;
   const bounceReasons = bounceSnapshot?.bounce_reasons_by_delivery_id;
 
-  const contacts = useMemo(() => {
-    const search = emailSearch.trim().toLowerCase();
+  const contactRows = useMemo(() => {
     const confirmedBounces = new Set(bouncedDeliveryIds);
-    return delivery.contacts
-      .map((contact) => contact.outcome === 'sent' && contact.delivery_id && confirmedBounces.has(contact.delivery_id)
-        ? { ...contact, outcome: 'bounced' as const }
-        : contact)
-      .filter((contact) => (outcome === 'all' || contact.outcome === outcome)
-        && contact.email.toLowerCase().includes(search));
-  }, [delivery.contacts, emailSearch, outcome, bouncedDeliveryIds]);
+    return delivery.contacts.map((contact) => {
+      const deliveryId = contact.delivery_id;
+      if (contact.outcome !== 'sent' || !deliveryId || !confirmedBounces.has(deliveryId)) {
+        return { ...contact, reason: undefined };
+      }
+      return { ...contact, outcome: 'bounced' as const, reason: bounceReasons?.[deliveryId] };
+    });
+  }, [delivery.contacts, bouncedDeliveryIds, bounceReasons]);
+  const suggestionCount = contactRows.filter((contact) => contact.reason?.suggested_email).length;
+  const hasClassifications = contactRows.some((contact) => contact.reason?.bounce_type);
+  const search = emailSearch.trim().toLowerCase();
+  const contacts = contactRows.filter((contact) => {
+    if (outcome !== 'all' && contact.outcome !== outcome) return false;
+    if (outcome === 'bounced' && bounceFilter !== 'all') {
+      const matchesBounce = bounceFilter === 'typo'
+        ? Boolean(contact.reason?.suggested_email)
+        : contact.reason?.bounce_type === bounceFilter;
+      if (!matchesBounce) return false;
+    }
+    return contact.email.toLowerCase().includes(search);
+  });
   const emptyMessage = outcome === 'bounced' && bouncedDeliveryIds === null && delivery.sent > 0
     ? 'Check Gmail or refresh bounces to list bounced contacts.'
     : 'No matching contacts.';
@@ -182,6 +210,7 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                   sx={{ minWidth: { sm: 190 } }}
                   onChange={(event) => {
                     setOutcome(event.target.value as ContactOutcome | 'all');
+                    setBounceFilter('all');
                     setPage(0);
                   }}
                 >
@@ -191,11 +220,45 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                   ))}
                 </TextField>
               </Stack>
+              {suggestionCount > 0 && (
+                <Alert severity="warning" action={
+                  <Button color="inherit" size="small" onClick={() => {
+                    setOutcome('bounced');
+                    setBounceFilter('typo');
+                    setEmailSearch('');
+                    setPage(0);
+                  }}>Review suggestions</Button>
+                }>
+                  {suggestionCount} possible email {suggestionCount === 1 ? 'typo' : 'typos'} found.
+                </Alert>
+              )}
+              {outcome === 'bounced' && hasClassifications && (
+                <TextField
+                  select
+                  size="small"
+                  label="Bounce Type"
+                  value={bounceFilter}
+                  sx={{ alignSelf: 'flex-start', minWidth: 190 }}
+                  onChange={(event) => {
+                    setBounceFilter(event.target.value as BounceType | 'all' | 'typo');
+                    setPage(0);
+                  }}
+                >
+                  <MenuItem value="all">All bounce types</MenuItem>
+                  {Object.entries(bounceLabels).map(([key, label]) => <MenuItem key={key} value={key}>{label}</MenuItem>)}
+                  <MenuItem value="typo">Possible Email Typo</MenuItem>
+                </TextField>
+              )}
               {outcome === 'bounced' && bouncedDeliveryIds?.length && !bounceReasons ? (
                 <Typography variant="caption" color="text.secondary">
                   Refresh bounces to load the reasons for this report.
                 </Typography>
               ) : null}
+              {outcome === 'bounced' && Boolean(bouncedDeliveryIds?.length && bounceReasons && !hasClassifications) && (
+                <Typography variant="caption" color="text.secondary">
+                  Refresh bounces to load bounce types and check for possible email typos.
+                </Typography>
+              )}
             </Stack>
             <TableContainer sx={{ maxHeight: 420 }}>
               <Table size="small" stickyHeader aria-label="Campaign contacts">
@@ -217,13 +280,13 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                       <TableCell>
                         <Chip
                           size="small"
-                          label={outcomeLabels[contact.outcome]}
+                          label={contact.reason?.bounce_type ? bounceLabels[contact.reason.bounce_type] : outcomeLabels[contact.outcome]}
                           color={contact.outcome === 'sent' ? 'success'
                             : contact.outcome === 'bounced' || contact.outcome === 'failed' ? 'error' : 'default'}
                           variant="outlined"
                         />
-                        {contact.outcome === 'bounced' && contact.delivery_id && bounceReasons && (
-                          <BounceReasonDetails reason={bounceReasons[contact.delivery_id]} />
+                        {contact.outcome === 'bounced' && contact.reason && (
+                          <BounceReasonDetails reason={contact.reason} />
                         )}
                       </TableCell>
                       <TableCell>{contact.sender ?? '—'}</TableCell>

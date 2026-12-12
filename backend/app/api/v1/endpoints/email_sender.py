@@ -1390,12 +1390,20 @@ def _scan_campaign_bounce_report(
     snapshot = None
     try:
         details = storage.load_campaign(campaign_id)
-        rows = get_email_sender_service().get_campaign_delivery_rows(campaign_id)
+        service = get_email_sender_service()
+        rows = service.get_campaign_delivery_rows(campaign_id)
         report = build_campaign_delivery_report(storage, campaign_id, details, rows)
         manager = get_credentials_manager()
         credentials = {account["id"]: account["path"] for account in manager.list_accounts()}
         mailboxes = read_sender_mailboxes(storage.campaign_data_dir / ".gmail-pacing.sqlite3")
         snapshot = scan_campaign_bounces(rows, report["sent"], credentials, mailboxes)
+        reasons = snapshot.get("bounce_reasons_by_delivery_id") or {}
+        if reasons:
+            try:
+                service.record_campaign_bounces(campaign_id, reasons, snapshot["checked_at"])
+            except Exception as history_error:
+                snapshot["history_saved"] = False
+                logger.warning("[%s] Bounce history could not be saved (%s)", campaign_id, type(history_error).__name__)
     except Exception as error:
         logger.warning("[%s] Bounce report could not be refreshed (%s)", campaign_id, type(error).__name__)
     finally:

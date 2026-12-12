@@ -2,9 +2,13 @@ import { useEffect, useState } from 'react';
 import { Button, Stack, Typography } from '@mui/material';
 import apiClient from '../../api/axiosConfig';
 
+export type BounceType = 'hard' | 'soft' | 'policy' | 'unknown';
+
 export interface BounceReason {
   status_code: string | null;
   diagnostic: string | null;
+  bounce_type?: BounceType;
+  suggested_email?: string | null;
 }
 
 export interface BounceSnapshot {
@@ -15,6 +19,7 @@ export interface BounceSnapshot {
   checked_at: string;
   bounced_delivery_ids?: string[];
   bounce_reasons_by_delivery_id?: Record<string, BounceReason>;
+  history_saved?: boolean;
 }
 
 interface BounceReport {
@@ -106,6 +111,9 @@ export function CampaignBounceMetric({ campaignId, sent, onSnapshotChange }: {
       )}
       {(error || report?.failed) && (
         <Typography variant="caption" color="error.main">Bounce check unavailable. Try again.</Typography>
+      )}
+      {snapshot?.history_saved === false && (
+        <Typography variant="caption" color="warning.main">Bounce history could not be saved. Refresh to try again.</Typography>
       )}
       {hasSends && (
         <Button size="small" variant="text" sx={{ ml: -1 }} disabled={running} onClick={() => void start()}>

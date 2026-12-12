@@ -5,7 +5,7 @@ Provides database operations for email campaigns using Supabase
 import os
 import json
 import psycopg2
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import RealDictCursor, execute_values
 from typing import Optional, List, Dict, Any, Union
 from datetime import datetime
 from dotenv import load_dotenv
@@ -141,6 +141,45 @@ class EmailSenderService:
             LEFT JOIN email_campaign_deliveries d ON d.campaign_id = campaign.id
         """, (campaign_id,))
     
+    def record_campaign_bounces(self, campaign_id: str, reasons: dict[str, dict[str, Any]], checked_at: str) -> None:
+        """Persist confirmed evidence once per delivery across report refreshes."""
+        if not reasons:
+            return
+        evidence = [
+            (campaign_id, delivery_id, reason["bounce_type"], reason["status_code"], reason["diagnostic"],
+             reason.get("forwarded", False), reason["suggested_email"], checked_at)
+            for delivery_id, reason in reasons.items()
+        ]
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cursor:
+                execute_values(cursor, """
+                    INSERT INTO public.email_campaign_bounces (
+                        delivery_id, campaign_id, recipient_email_normalized, sender_account, sent_at,
+                        bounce_type, status_code, diagnostic, forwarded, suggested_email, checked_at
+                    )
+                    SELECT d.id, d.campaign_id, d.recipient_email_normalized, d.sender_account, d.sent_at,
+                           b.bounce_type, b.status_code, b.diagnostic, b.forwarded, b.suggested_email, b.checked_at
+                    FROM (VALUES %s) AS b (
+                        campaign_id, delivery_id, bounce_type, status_code, diagnostic,
+                        forwarded, suggested_email, checked_at
+                    )
+                    JOIN public.email_campaign_deliveries d
+                        ON d.id = b.delivery_id AND d.campaign_id = b.campaign_id
+                    WHERE d.status = 'sent' AND d.sent_at IS NOT NULL
+                    ON CONFLICT (delivery_id) DO UPDATE SET
+                        bounce_type = EXCLUDED.bounce_type,
+                        status_code = EXCLUDED.status_code,
+                        diagnostic = EXCLUDED.diagnostic,
+                        forwarded = EXCLUDED.forwarded,
+                        suggested_email = EXCLUDED.suggested_email,
+                        checked_at = EXCLUDED.checked_at
+                    WHERE email_campaign_bounces.checked_at <= EXCLUDED.checked_at
+                """, evidence, template="(%s, %s::uuid, %s, %s, %s, %s::boolean, %s, %s::timestamptz)")
+            conn.commit()
+        finally:
+            conn.close()
+
     def list_campaigns(self) -> List[Dict[str, Any]]:
         """List all campaigns ordered by creation date (newest first)"""
         results = self._execute_query("""

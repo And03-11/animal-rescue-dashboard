@@ -10,7 +10,7 @@ import pytest
 from backend.app.api.v1.endpoints import email_sender
 from backend.app.core.security import get_current_user
 from backend.app.scripts import authorize_bounce_reader
-from backend.app.services import campaign_bounces
+from backend.app.services import bounce_classification, campaign_bounces
 
 
 def notice(message_id, *, action="failed", recipient="recipient@example.org",
@@ -58,7 +58,7 @@ def test_parses_recipient_specific_status_and_folded_diagnostic():
     ))
     assert campaign_bounces.parse_failed_notice(raw) == ("<one@example.org>", {
         "recipient@example.org": {"status_code": "5.1.1", "diagnostic": "550 5.1.1 Address not found"},
-        "second@example.org": {"status_code": "4.2.2", "diagnostic": "452 Mailbox full"},
+        "second@example.org": {"status_code": "4.2.2", "diagnostic": "452 Mailbox full", "forwarded": True},
     })
 
 
@@ -100,7 +100,7 @@ def test_duplicate_notices_count_once_and_other_campaign_ids_do_not_count(monkey
             diagnostic = {"old": "550 Old reason", "duplicate": "550 Current reason"}.get(id)
             return Request({
                 "raw": base64.urlsafe_b64encode(notice(
-                    wrong if id == "old" else matched, diagnostic=diagnostic,
+                    wrong if id == "old" else matched, diagnostic=diagnostic, recipient="recipient@gmial.com",
                 )).decode(),
                 "internalDate": "2000000000000",
             })
@@ -109,7 +109,7 @@ def test_duplicate_notices_count_once_and_other_campaign_ids_do_not_count(monkey
     accepted = datetime(2026, 12, 11, 18, 0, tzinfo=timezone.utc)
     bounced_id = uuid4()
     rows = [
-        {"delivery_id": bounced_id, "status": "sent", "recipient_email": " Recipient@Example.org ", "sender_account": "a.json",
+        {"delivery_id": bounced_id, "status": "sent", "recipient_email": " Recipient@Gmial.com ", "sender_account": "a.json",
          "gmail_message_id": "accepted-id", "sent_at": accepted},
         {"delivery_id": uuid4(), "status": "sent", "recipient_email": "unknown@example.org", "sender_account": "b.json",
          "gmail_message_id": "other-id", "sent_at": accepted},
@@ -118,8 +118,44 @@ def test_duplicate_notices_count_once_and_other_campaign_ids_do_not_count(monkey
     assert (result["confirmed"], result["covered"], result["accepted"], result["unavailable_accounts"]) == (1, 1, 3, 1)
     assert result["bounced_delivery_ids"] == [str(bounced_id)]
     assert result["bounce_reasons_by_delivery_id"] == {
-        str(bounced_id): {"status_code": "5.1.1", "diagnostic": "550 Current reason"},
+        str(bounced_id): {"status_code": "5.1.1", "diagnostic": "550 Current reason",
+                          "bounce_type": "hard", "suggested_email": "Recipient@gmail.com"},
     }
+
+
+@pytest.mark.parametrize(("status", "diagnostic", "expected"), [
+    ("5.1.1", None, "hard"),
+    ("5.1.2", "521 5.1.2 Domain does not exist", "hard"),
+    ("5.2.2", None, "soft"),
+    ("4.7.0", "421 Sending rate limited", "soft"),
+    ("5.7.0", "550 rout-501: block by override", "policy"),
+    ("5.1.1", "554 Message not allowed", "policy"),
+    ("5.0.0", "550 Requested action not taken", "unknown"),
+    (None, "550 Sender address not found", "unknown"),
+])
+def test_classifies_using_the_diagnostic_and_enhanced_status(status, diagnostic, expected):
+    assert bounce_classification.classify_bounce(status, diagnostic) == expected
+
+
+@pytest.mark.parametrize("address", ["person@gmail.com", "person@gmial.example", "user@@gmial.com", "a..b@gmial.com"])
+def test_typo_suggestions_leave_other_addresses_for_review(address):
+    assert bounce_classification.suggest_email_domain_correction(address) is None
+
+
+def test_no_typo_suggestion_for_a_forward_or_policy_failure(monkeypatch):
+    cases = {
+        "forward@gmial.com": {"status_code": "5.1.1", "diagnostic": None, "forwarded": True},
+        "policy@gmial.com": {"status_code": "5.7.0", "diagnostic": "550 Message blocked"},
+    }
+    monkeypatch.setattr(campaign_bounces, "_scan_mailbox", lambda *_: (cases, 2, True))
+    rows = [
+        {"delivery_id": uuid4(), "status": "sent", "recipient_email": address, "sender_account": "a.json",
+         "gmail_message_id": str(index), "sent_at": datetime(2026, 12, 11, tzinfo=timezone.utc)}
+        for index, address in enumerate(cases)
+    ]
+    result = campaign_bounces.scan_campaign_bounces(rows, 2, {}, {})
+    assert result["confirmed"] == 2
+    assert all(reason["suggested_email"] is None for reason in result["bounce_reasons_by_delivery_id"].values())
 
 
 def test_shared_scan_keeps_last_result_and_prevents_a_second_concurrent_scan(tmp_path):
@@ -136,20 +172,31 @@ def test_shared_scan_keeps_last_result_and_prevents_a_second_concurrent_scan(tmp
     assert reports.read("campaign") == {"running": False, "snapshot": {"confirmed": 2}, "failed": True}
 
 
-def test_report_refresh_saves_results_shared_with_a_later_report_view(tmp_path, monkeypatch):
+@pytest.mark.parametrize("history_available", [True, False])
+def test_report_refresh_shares_results_even_when_history_is_unavailable(tmp_path, monkeypatch, history_available):
     storage = email_sender.CampaignFileStorage(tmp_path / "campaigns", tmp_path / "sent", tmp_path / "targets")
     campaign_id = "Campaign_bounces"
     storage.save_campaign(campaign_id, {"id": campaign_id, "status": "Completed", "sent_count_final": 3})
-    service = SimpleNamespace(get_campaign_delivery_rows=lambda _campaign: [])
+    recorded = []
+    def record_history(*args):
+        recorded.append(args)
+        if not history_available:
+            raise RuntimeError("History is temporarily unavailable")
+
+    service = SimpleNamespace(get_campaign_delivery_rows=lambda _campaign: [],
+                              record_campaign_bounces=record_history)
     manager = SimpleNamespace(list_accounts=lambda: [])
     monkeypatch.setattr(email_sender, "_get_campaign_storage", lambda: storage)
     monkeypatch.setattr(email_sender, "get_email_sender_service", lambda: service)
     monkeypatch.setattr(email_sender, "get_credentials_manager", lambda: manager)
-    reasons = {"bounced-id": {"status_code": None, "diagnostic": "550 Mailbox unavailable"}}
+    checked_at = "2026-12-12T18:00:00+00:00"
+    reasons = {"bounced-id": {"status_code": None, "diagnostic": "550 Mailbox unavailable",
+                              "bounce_type": "unknown", "suggested_email": None}}
     monkeypatch.setattr(email_sender, "scan_campaign_bounces", lambda _rows, sent, *_args: {
         "confirmed": 1, "accepted": sent, "covered": 1, "unavailable_accounts": 1,
         "bounced_delivery_ids": ["bounced-id"],
         "bounce_reasons_by_delivery_id": reasons,
+        "checked_at": checked_at,
     })
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: "admin@example.org"
@@ -161,11 +208,18 @@ def test_report_refresh_saves_results_shared_with_a_later_report_view(tmp_path, 
     response = client.post(path)
     assert response.status_code == 202, response.text
     assert response.json()["running"]
-    assert client.get(path).json()["snapshot"] == {
+    report = client.get(path).json()
+    assert not report["running"] and not report["failed"]
+    expected = {
         "confirmed": 1, "accepted": 3, "covered": 1, "unavailable_accounts": 1,
         "bounced_delivery_ids": ["bounced-id"],
         "bounce_reasons_by_delivery_id": reasons,
+        "checked_at": checked_at,
     }
+    if not history_available:
+        expected["history_saved"] = False
+    assert report["snapshot"] == expected
+    assert recorded == [(campaign_id, reasons, checked_at)]
 
 
 def test_bounce_reader_uses_its_dedicated_token_when_present(tmp_path, monkeypatch):

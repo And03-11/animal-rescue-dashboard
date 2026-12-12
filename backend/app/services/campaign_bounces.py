@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from typing import Any, Iterable, TypedDict
+from typing import Any, Iterable, NotRequired, TypedDict
 
 import httplib2
 from google.auth.transport.requests import Request
@@ -23,6 +23,7 @@ from google.oauth2.credentials import Credentials
 from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.discovery import build
 
+from backend.app.services.bounce_classification import classify_bounce, suggest_email_domain_correction
 from backend.app.services.gmail_service import resolve_gmail_token_path
 
 
@@ -39,6 +40,7 @@ _MAX_MAILBOX_SECONDS = 150
 class BounceReason(TypedDict):
     status_code: str | None
     diagnostic: str | None
+    forwarded: NotRequired[bool]
 
 
 def _bounce_reason(block: Message) -> BounceReason:
@@ -62,6 +64,15 @@ def _record_bounce(reasons: dict[str, BounceReason], email: str, reason: BounceR
         bool(previous["diagnostic"]), bool(previous["status_code"]),
     ):
         reasons[email] = reason
+    if reason.get("forwarded") or (previous and previous.get("forwarded")):
+        reasons[email] = {**reasons[email], "forwarded": True}
+
+
+def _recipient_address(field: str) -> str | None:
+    kind, _, address = field.partition(";")
+    if kind.strip().casefold() in {"rfc822", "utf-8"}:
+        return address.strip().strip("<>").casefold() or None
+    return None
 
 
 def parse_failed_notice(raw: bytes) -> tuple[str, dict[str, BounceReason]] | None:
@@ -87,10 +98,14 @@ def parse_failed_notice(raw: bytes) -> tuple[str, dict[str, BounceReason]] | Non
                 if str(block.get("Action", "")).strip().casefold() != "failed":
                     continue
                 # The final address can be a forward. Prefer the original recipient when present.
-                address = str(block.get("Original-Recipient") or block.get("Final-Recipient") or "")
-                kind, _, email = address.partition(";")
-                if kind.strip().casefold() in {"rfc822", "utf-8"} and email.strip():
-                    _record_bounce(recipients, email.strip().strip("<>").casefold(), _bounce_reason(block))
+                original_field = block.get("Original-Recipient")
+                final = _recipient_address(str(block.get("Final-Recipient", "")))
+                email = _recipient_address(str(original_field)) if original_field else final
+                if email:
+                    reason = _bounce_reason(block)
+                    if original_field and final and email != final:
+                        reason["forwarded"] = True
+                    _record_bounce(recipients, email, reason)
     if len(original_ids) != 1 or not recipients:
         return None
     message_id = next(iter(original_ids))
@@ -187,18 +202,19 @@ def scan_campaign_bounces(
     mailboxes: dict[str, str],
 ) -> dict[str, Any]:
     by_account: dict[str, dict[str, tuple[str, datetime]]] = defaultdict(dict)
-    delivery_ids_by_email: dict[str, str] = {}
+    recipients: dict[str, tuple[str, str]] = {}
     for row in rows:
         if row["status"] != "sent" or not all(row.get(key) for key in (
             "recipient_email", "sender_account", "gmail_message_id", "sent_at",
         )):
             continue
         account = row["sender_account"].removesuffix(".json")
-        email = row["recipient_email"].strip().casefold()
+        original_email = row["recipient_email"].strip()
+        email = original_email.casefold()
         by_account[account][row["gmail_message_id"]] = (email, row["sent_at"])
         delivery_id = row.get("delivery_id")
         if delivery_id:
-            delivery_ids_by_email[email] = str(delivery_id)
+            recipients[email] = (str(delivery_id), original_email)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         scans = [
@@ -211,11 +227,18 @@ def scan_campaign_bounces(
     for matched, _, _ in results:
         for email, reason in matched.items():
             _record_bounce(failures, email, reason)
-    reasons_by_delivery_id = {
-        delivery_ids_by_email[email]: reason
-        for email, reason in failures.items()
-        if email in delivery_ids_by_email
-    }
+    reasons_by_delivery_id = {}
+    for email, reason in failures.items():
+        if email not in recipients:
+            continue
+        delivery_id, original_email = recipients[email]
+        bounce_type = classify_bounce(reason["status_code"], reason["diagnostic"])
+        suggested_email = None
+        if bounce_type == "hard" and not reason.get("forwarded"):
+            suggested_email = suggest_email_domain_correction(original_email)
+        reasons_by_delivery_id[delivery_id] = {
+            **reason, "bounce_type": bounce_type, "suggested_email": suggested_email,
+        }
     covered = sum(checked for _, checked, _ in results)
     return {
         "confirmed": len(failures) if failures or covered or accepted == 0 else None,
