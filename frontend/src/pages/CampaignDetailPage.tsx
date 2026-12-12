@@ -226,7 +226,7 @@ export const CampaignDetailPage = () => {
         </Box>
       </Stack>
 
-      {delivery && <CampaignDeliverySection key={campaignId} delivery={delivery} />}
+      {delivery && campaignId && <CampaignDeliverySection key={campaignId} campaignId={campaignId} delivery={delivery} />}
 
       {!reportVisibility.trackingEnabled && (
         <Alert severity="info" sx={{ mb: 2.5 }}>

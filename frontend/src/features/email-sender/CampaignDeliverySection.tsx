@@ -17,6 +17,7 @@ import {
   Typography,
 } from '@mui/material';
 import Grid from '@mui/material/Grid';
+import { CampaignBounceMetric } from './CampaignBounceMetric';
 import type { CampaignDeliveryOutcome, CampaignDeliveryReport } from './types';
 
 const outcomeLabels: Record<CampaignDeliveryOutcome, string> = {
@@ -37,7 +38,10 @@ function formatTime(value: string | null): string {
   return value ? costaRicaTime.format(new Date(value)) : '—';
 }
 
-export function CampaignDeliverySection({ delivery }: { delivery: CampaignDeliveryReport }) {
+export function CampaignDeliverySection({ campaignId, delivery }: {
+  campaignId: string;
+  delivery: CampaignDeliveryReport;
+}) {
   const [emailSearch, setEmailSearch] = useState('');
   const [outcome, setOutcome] = useState<CampaignDeliveryOutcome | 'all'>('all');
   const [page, setPage] = useState(0);
@@ -78,13 +82,16 @@ export function CampaignDeliverySection({ delivery }: { delivery: CampaignDelive
       <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 } }}>
         <Grid container spacing={2}>
           {metrics.map(({ label, value }) => (
-            <Grid key={label} size={{ xs: 6, md: 3 }}>
+            <Grid key={label} size={{ xs: 6, md: 'grow' }}>
               <Typography variant="body2" color="text.secondary">{label}</Typography>
               <Typography variant="h4" className="dashboard-data-value" sx={{ mt: 0.5, fontWeight: 750 }}>
                 {value?.toLocaleString() ?? '—'}
               </Typography>
             </Grid>
           ))}
+          <Grid size={{ xs: 12, md: 'grow' }}>
+            <CampaignBounceMetric campaignId={campaignId} sent={delivery.sent} />
+          </Grid>
         </Grid>
         <Box sx={{ borderTop: 1, borderColor: 'divider', mt: 2, pt: 1.75 }}>
           <Typography variant="caption" color="text.secondary">Costa Rica time</Typography>

@@ -15,7 +15,7 @@ from backend.app.services.campaign_storage import CampaignFileStorage
 logger = logging.getLogger(__name__)
 
 
-def _read_sender_mailboxes(path: Path) -> dict[str, str]:
+def read_sender_mailboxes(path: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     try:
@@ -59,7 +59,7 @@ def build_campaign_delivery_report(
     details: dict[str, Any],
     ledger: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:
-    mailboxes = _read_sender_mailboxes(storage.campaign_data_dir / ".gmail-pacing.sqlite3")
+    mailboxes = read_sender_mailboxes(storage.campaign_data_dir / ".gmail-pacing.sqlite3")
     audience = _emails_from_csv(storage.target_path(campaign_id))
     sent_log = _emails_from_csv(storage.sent_log_path(campaign_id))
     outcomes = {

@@ -30,7 +30,19 @@ it('shows delivery without click tracking and searches the saved recipients', as
       ],
     },
   };
-  const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ data });
+  const get = vi.spyOn(apiClient, 'get').mockImplementation(async (url) => ({
+    data: url.endsWith('/bounce-report') ? {
+      running: false,
+      failed: false,
+      snapshot: {
+        confirmed: 1,
+        covered: 1,
+        accepted: 2,
+        unavailable_accounts: 1,
+        checked_at: finished,
+      },
+    } : data,
+  }));
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -42,11 +54,13 @@ it('shows delivery without click tracking and searches the saved recipients', as
       </MemoryRouter>,
     ));
 
-    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(2);
     expect(get).toHaveBeenCalledWith('/sender/campaigns/Campaign_report/details', expect.objectContaining({
       params: { include_delivery: true },
     }));
     expect(container.textContent).toContain('Sender not recorded');
+    expect(container.textContent).toContain('Confirmed bounces');
+    expect(container.textContent).toContain('1 of 2 sends checked');
     expect(container.textContent).toContain('12:12:32 PM');
     expect(container.textContent).toContain('person@example.org');
     expect(container.textContent).toContain('legacy@example.org');

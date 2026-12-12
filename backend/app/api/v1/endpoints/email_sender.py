@@ -24,7 +24,8 @@ from backend.app.services.gmail_service import GmailService
 from backend.app.services.credentials_manager import credentials_manager_instance
 from backend.app.services.email_sender_service import get_email_sender_service
 from backend.app.services.campaign_csv import read_csv_preview_rows, read_mapped_contacts
-from backend.app.services.campaign_delivery_report import build_campaign_delivery_report
+from backend.app.services.campaign_bounces import CampaignBounceReports, scan_campaign_bounces
+from backend.app.services.campaign_delivery_report import build_campaign_delivery_report, read_sender_mailboxes
 from backend.app.services.campaign_storage import (
     CampaignFileStorage,
     CampaignMutationLockedError,
@@ -1378,6 +1379,51 @@ def get_campaign_details(
             storage, campaign_id, details, ledger,
         ),
     }
+
+
+def _scan_campaign_bounce_report(
+    storage: CampaignFileStorage,
+    campaign_id: str,
+    reports: CampaignBounceReports,
+    started: float,
+) -> None:
+    snapshot = None
+    try:
+        details = storage.load_campaign(campaign_id)
+        rows = get_email_sender_service().get_campaign_delivery_rows(campaign_id)
+        report = build_campaign_delivery_report(storage, campaign_id, details, rows)
+        manager = get_credentials_manager()
+        credentials = {account["id"]: account["path"] for account in manager.list_accounts()}
+        mailboxes = read_sender_mailboxes(storage.campaign_data_dir / ".gmail-pacing.sqlite3")
+        snapshot = scan_campaign_bounces(rows, report["sent"], credentials, mailboxes)
+    except Exception as error:
+        logger.warning("[%s] Bounce report could not be refreshed (%s)", campaign_id, type(error).__name__)
+    finally:
+        reports.finish(campaign_id, started, snapshot)
+
+
+@router.get("/sender/campaigns/{campaign_id}/bounce-report", response_model=Dict[str, Any])
+def get_campaign_bounce_report(campaign_id: str, current_user: str = Depends(get_current_user)):
+    storage = _get_campaign_storage()
+    if not storage.campaign_exists(campaign_id):
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    return CampaignBounceReports(storage.campaign_data_dir).read(campaign_id)
+
+
+@router.post("/sender/campaigns/{campaign_id}/bounce-report", status_code=202)
+def refresh_campaign_bounce_report(
+    campaign_id: str,
+    background_tasks: BackgroundTasks,
+    current_user: str = Depends(get_current_user),
+):
+    storage = _get_campaign_storage()
+    if not storage.campaign_exists(campaign_id):
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    reports = CampaignBounceReports(storage.campaign_data_dir)
+    started = reports.claim(campaign_id)
+    if started is not None:
+        background_tasks.add_task(_scan_campaign_bounce_report, storage, campaign_id, reports, started)
+    return reports.read(campaign_id)
 
 
 @router.get("/sender/campaigns/{campaign_id}/report", response_model=Dict[str, Any])
