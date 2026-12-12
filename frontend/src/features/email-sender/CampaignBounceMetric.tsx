@@ -11,6 +11,7 @@ interface BounceReport {
     accepted: number;
     unavailable_accounts: number;
     checked_at: string;
+    bounced_delivery_ids?: string[];
   } | null;
 }
 
@@ -20,7 +21,11 @@ const checkedTime = new Intl.DateTimeFormat('en-US', {
   timeStyle: 'short',
 });
 
-export function CampaignBounceMetric({ campaignId, sent }: { campaignId: string; sent: number }) {
+export function CampaignBounceMetric({ campaignId, sent, onBouncedDeliveryIdsChange }: {
+  campaignId: string;
+  sent: number;
+  onBouncedDeliveryIdsChange: (ids: string[] | null) => void;
+}) {
   const endpoint = `/sender/campaigns/${encodeURIComponent(campaignId)}/bounce-report`;
   const [report, setReport] = useState<BounceReport | null>(null);
   const [error, setError] = useState(false);
@@ -37,6 +42,7 @@ export function CampaignBounceMetric({ campaignId, sent }: { campaignId: string;
         const response = await apiClient.get<BounceReport>(endpoint, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setReport(response.data);
+        onBouncedDeliveryIdsChange(response.data.snapshot?.bounced_delivery_ids ?? null);
         setError(false);
         if (response.data.running) nextPoll = window.setTimeout(load, 5000);
       } catch {
@@ -51,7 +57,7 @@ export function CampaignBounceMetric({ campaignId, sent }: { campaignId: string;
       controller.abort();
       window.clearTimeout(nextPoll);
     };
-  }, [endpoint, refresh, hasSends]);
+  }, [endpoint, refresh, hasSends, onBouncedDeliveryIdsChange]);
 
   async function start() {
     setRequesting(true);

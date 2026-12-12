@@ -20,8 +20,11 @@ import Grid from '@mui/material/Grid';
 import { CampaignBounceMetric } from './CampaignBounceMetric';
 import type { CampaignDeliveryOutcome, CampaignDeliveryReport } from './types';
 
-const outcomeLabels: Record<CampaignDeliveryOutcome, string> = {
+type ContactOutcome = CampaignDeliveryOutcome | 'bounced';
+
+const outcomeLabels: Record<ContactOutcome, string> = {
   sent: 'Sent',
+  bounced: 'Bounced',
   failed: 'Failed',
   suppressed: 'Skipped',
   pending: 'Pending',
@@ -43,17 +46,24 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
   delivery: CampaignDeliveryReport;
 }) {
   const [emailSearch, setEmailSearch] = useState('');
-  const [outcome, setOutcome] = useState<CampaignDeliveryOutcome | 'all'>('all');
+  const [outcome, setOutcome] = useState<ContactOutcome | 'all'>('all');
+  const [bouncedDeliveryIds, setBouncedDeliveryIds] = useState<string[] | null>(null);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
 
   const contacts = useMemo(() => {
     const search = emailSearch.trim().toLowerCase();
-    return delivery.contacts.filter((contact) =>
-      (outcome === 'all' || contact.outcome === outcome)
-      && contact.email.toLowerCase().includes(search),
-    );
-  }, [delivery.contacts, emailSearch, outcome]);
+    const confirmedBounces = new Set(bouncedDeliveryIds);
+    return delivery.contacts
+      .map((contact) => contact.outcome === 'sent' && contact.delivery_id && confirmedBounces.has(contact.delivery_id)
+        ? { ...contact, outcome: 'bounced' as const }
+        : contact)
+      .filter((contact) => (outcome === 'all' || contact.outcome === outcome)
+        && contact.email.toLowerCase().includes(search));
+  }, [delivery.contacts, emailSearch, outcome, bouncedDeliveryIds]);
+  const emptyMessage = outcome === 'bounced' && bouncedDeliveryIds === null && delivery.sent > 0
+    ? 'Check Gmail or refresh bounces to list bounced contacts.'
+    : 'No matching contacts.';
 
   const visiblePage = Math.min(page, Math.max(0, Math.ceil(contacts.length / rowsPerPage) - 1));
   const firstRow = visiblePage * rowsPerPage;
@@ -90,7 +100,11 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
             </Grid>
           ))}
           <Grid size={{ xs: 12, md: 'grow' }}>
-            <CampaignBounceMetric campaignId={campaignId} sent={delivery.sent} />
+            <CampaignBounceMetric
+              campaignId={campaignId}
+              sent={delivery.sent}
+              onBouncedDeliveryIdsChange={setBouncedDeliveryIds}
+            />
           </Grid>
         </Grid>
         <Box sx={{ borderTop: 1, borderColor: 'divider', mt: 2, pt: 1.75 }}>
@@ -153,7 +167,7 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                   value={outcome}
                   sx={{ minWidth: { sm: 190 } }}
                   onChange={(event) => {
-                    setOutcome(event.target.value as CampaignDeliveryOutcome | 'all');
+                    setOutcome(event.target.value as ContactOutcome | 'all');
                     setPage(0);
                   }}
                 >
@@ -176,7 +190,7 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                 </TableHead>
                 <TableBody>
                   {contacts.length === 0 && (
-                    <TableRow><TableCell colSpan={4}>No matching contacts.</TableCell></TableRow>
+                    <TableRow><TableCell colSpan={4}>{emptyMessage}</TableCell></TableRow>
                   )}
                   {contacts.slice(firstRow, firstRow + rowsPerPage).map((contact) => (
                     <TableRow key={contact.email} hover>
@@ -185,7 +199,8 @@ export function CampaignDeliverySection({ campaignId, delivery }: {
                         <Chip
                           size="small"
                           label={outcomeLabels[contact.outcome]}
-                          color={contact.outcome === 'sent' ? 'success' : contact.outcome === 'failed' ? 'error' : 'default'}
+                          color={contact.outcome === 'sent' ? 'success'
+                            : contact.outcome === 'bounced' || contact.outcome === 'failed' ? 'error' : 'default'}
                           variant="outlined"
                         />
                       </TableCell>

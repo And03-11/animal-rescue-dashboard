@@ -97,7 +97,9 @@ def build_campaign_delivery_report(
             outcome = "unconfirmed" if finished else "pending"
 
         counts[outcome] += 1
+        delivery_id = delivery.get("delivery_id")
         contacts.append({
+            "delivery_id": str(delivery_id) if delivery_id else None,
             "email": email,
             "outcome": outcome,
             "sender": accounted_sender,

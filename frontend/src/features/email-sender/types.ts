@@ -202,6 +202,7 @@ export interface CampaignDeliveryReport {
   unattributed: number;
   senders: { sender: string; sent: number }[];
   contacts: {
+    delivery_id?: string | null;
     email: string;
     outcome: CampaignDeliveryOutcome;
     sender: string | null;

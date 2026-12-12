@@ -223,6 +223,7 @@ def test_delivery_report_without_click_tracking_merges_legacy_sends_and_ledger(t
             return [
                 {
                     "recipient_email": "a@example.org",
+                    "delivery_id": "accepted-delivery-id",
                     "status": "sent",
                     "sender_account": "account.json",
                     "sent_at": datetime(2026, 12, 11, 18, 10, tzinfo=timezone.utc),
@@ -247,6 +248,9 @@ def test_delivery_report_without_click_tracking_merges_legacy_sends_and_ledger(t
     assert report["last_sent_at"] == "2026-12-11T18:10:00+00:00"
     assert report["senders"] == [{"sender": "sender@example.org", "sent": 1}]
     assert report["unattributed"] == 1
+    assert [row["delivery_id"] for row in report["contacts"] if row["email"] == "A@example.org"] == [
+        "accepted-delivery-id",
+    ]
     assert {row["email"]: row["outcome"] for row in report["contacts"]} == {
         "A@example.org": "sent",
         "legacy@example.org": "sent",

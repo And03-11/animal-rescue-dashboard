@@ -157,15 +157,18 @@ def scan_campaign_bounces(
     mailboxes: dict[str, str],
 ) -> dict[str, Any]:
     by_account: dict[str, dict[str, tuple[str, datetime]]] = defaultdict(dict)
+    delivery_ids_by_email: dict[str, str] = {}
     for row in rows:
         if row["status"] != "sent" or not all(row.get(key) for key in (
             "recipient_email", "sender_account", "gmail_message_id", "sent_at",
         )):
             continue
         account = row["sender_account"].removesuffix(".json")
-        by_account[account][row["gmail_message_id"]] = (
-            row["recipient_email"].strip().casefold(), row["sent_at"],
-        )
+        email = row["recipient_email"].strip().casefold()
+        by_account[account][row["gmail_message_id"]] = (email, row["sent_at"])
+        delivery_id = row.get("delivery_id")
+        if delivery_id:
+            delivery_ids_by_email[email] = str(delivery_id)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         scans = [
@@ -178,6 +181,9 @@ def scan_campaign_bounces(
     covered = sum(checked for _, checked, _ in results)
     return {
         "confirmed": len(failures) if failures or covered or accepted == 0 else None,
+        "bounced_delivery_ids": sorted(
+            delivery_ids_by_email[email] for email in failures if email in delivery_ids_by_email
+        ),
         "covered": covered,
         "accepted": accepted,
         "unavailable_accounts": sum(not checked for _, _, checked in results),
@@ -186,7 +192,7 @@ def scan_campaign_bounces(
 
 
 class CampaignBounceReports:
-    """Shared scan state and aggregate results on the campaign data volume."""
+    """Shared scan state and results on the campaign data volume."""
 
     def __init__(self, directory: Path):
         self.path = directory / ".campaign-bounces.sqlite3"

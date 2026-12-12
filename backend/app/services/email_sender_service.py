@@ -134,7 +134,7 @@ class EmailSenderService:
 
     def get_campaign_delivery_rows(self, campaign_id: str) -> List[Dict[str, Any]]:
         return self._execute_query("""
-            SELECT c.completed_at, d.recipient_email, d.status,
+            SELECT c.completed_at, d.id AS delivery_id, d.recipient_email, d.status,
                    d.sent_at, d.sender_account, d.gmail_message_id
             FROM (SELECT %s::text AS id) AS campaign
             LEFT JOIN email_sender_campaigns c ON c.id = campaign.id

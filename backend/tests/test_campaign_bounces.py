@@ -1,6 +1,7 @@
 import base64
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -79,14 +80,16 @@ def test_duplicate_notices_count_once_and_other_campaign_ids_do_not_count(monkey
 
     monkeypatch.setattr(campaign_bounces, "_gmail_reader", lambda _path: Mailbox())
     accepted = datetime(2026, 12, 11, 18, 0, tzinfo=timezone.utc)
+    bounced_id = uuid4()
     rows = [
-        {"status": "sent", "recipient_email": "recipient@example.org", "sender_account": "a.json",
+        {"delivery_id": bounced_id, "status": "sent", "recipient_email": " Recipient@Example.org ", "sender_account": "a.json",
          "gmail_message_id": "accepted-id", "sent_at": accepted},
-        {"status": "sent", "recipient_email": "unknown@example.org", "sender_account": "b.json",
+        {"delivery_id": uuid4(), "status": "sent", "recipient_email": "unknown@example.org", "sender_account": "b.json",
          "gmail_message_id": "other-id", "sent_at": accepted},
     ]
     result = campaign_bounces.scan_campaign_bounces(rows, 3, {"a": "fake-path"}, {})
     assert (result["confirmed"], result["covered"], result["accepted"], result["unavailable_accounts"]) == (1, 1, 3, 1)
+    assert result["bounced_delivery_ids"] == [str(bounced_id)]
 
 
 def test_shared_scan_keeps_last_result_and_prevents_a_second_concurrent_scan(tmp_path):
@@ -114,6 +117,7 @@ def test_report_refresh_saves_results_shared_with_a_later_report_view(tmp_path, 
     monkeypatch.setattr(email_sender, "get_credentials_manager", lambda: manager)
     monkeypatch.setattr(email_sender, "scan_campaign_bounces", lambda _rows, sent, *_args: {
         "confirmed": 1, "accepted": sent, "covered": 1, "unavailable_accounts": 1,
+        "bounced_delivery_ids": ["bounced-id"],
     })
     app = FastAPI()
     app.dependency_overrides[get_current_user] = lambda: "admin@example.org"
@@ -127,6 +131,7 @@ def test_report_refresh_saves_results_shared_with_a_later_report_view(tmp_path, 
     assert response.json()["running"]
     assert client.get(path).json()["snapshot"] == {
         "confirmed": 1, "accepted": 3, "covered": 1, "unavailable_accounts": 1,
+        "bounced_delivery_ids": ["bounced-id"],
     }
 
 
