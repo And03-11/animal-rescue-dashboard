@@ -20,8 +20,10 @@ it.each([
   ['5.7.0', '550-5.7.26 Unauthenticated email', 'The sender’s email authentication did not pass.'],
   ['5.1.1', '554 Message not allowed - [PH01]', 'The mail server refused this message.'],
   ['4.7.0', '421 Try again later, sending rate limited', 'The mail provider limited the rate of sending.'],
-  ['5.0.0', '550 Requested action not taken', 'The mail server did not specify a clear reason.'],
-  ['5.0.0', '550 Sender address not found', 'The mail server did not specify a clear reason.'],
+  ['5.0.0', null, 'Fallo permanente de entrega, motivo no especificado'],
+  ['5.0.0', '550 Requested action not taken', 'Fallo permanente de entrega, motivo no especificado'],
+  ['5.0.0', '550 Sender address not found', 'Fallo permanente de entrega, motivo no especificado'],
+  ['5.0.0', '550 5.0.0 Message blocked', 'The mail server refused this message.'],
   [null, null, 'The mail server did not specify a clear reason.'],
 ])('explains DSN %s and response %s conservatively', (status_code, diagnostic, expected) => {
   expect(explainBounceReason({ status_code, diagnostic })).toBe(expected);
@@ -60,7 +62,7 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
       failed: false,
       snapshot: refreshed ? {
         ...snapshot,
-        bounce_reasons_by_delivery_id: { 'bounced-id': { status_code: '5.1.1', diagnostic: '550 Address not found' } },
+        bounce_reasons_by_delivery_id: { 'bounced-id': { status_code: '5.0.0', diagnostic: null } },
       } : snapshot,
     } : data,
   }));
@@ -111,14 +113,14 @@ it('loads bounce reasons for a saved report and identifies the matching contact'
     expect(post).toHaveBeenCalledOnce();
     expect(contacts.textContent).toContain('person@example.org');
     expect(contacts.textContent).toContain('Bounced');
-    expect(contacts.textContent).toContain('The recipient’s email address was not found.');
-    expect(contacts.textContent).toContain('DSN 5.1.1 · 550 Address not found');
+    expect(contacts.textContent).toContain('Fallo permanente de entrega, motivo no especificado');
+    expect(contacts.textContent).toContain('DSN 5.0.0');
     expect(contacts.textContent).not.toContain('legacy@example.org');
     expect(container.textContent).not.toContain('Refresh bounces to load the reasons');
 
     selectOutcome('Sent');
     expect(contacts.textContent).not.toContain('person@example.org');
-    expect(contacts.textContent).not.toContain('Address not found');
+    expect(contacts.textContent).not.toContain('Fallo permanente de entrega');
     expect(contacts.textContent).toContain('legacy@example.org');
 
     selectOutcome('All outcomes');
