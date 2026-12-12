@@ -51,12 +51,9 @@ function formatTime(value: string | null): string {
 }
 
 function BounceReasonDetails({ reason }: { reason: BounceReason }) {
-  const status = reason.status_code ? `DSN ${reason.status_code}` : null;
-  const details = [status, reason.diagnostic].filter(Boolean).join(' · ');
   return (
     <Stack spacing={0.25} sx={{ mt: 0.5, maxWidth: '38ch', overflowWrap: 'anywhere' }}>
       <Typography variant="body2">{explainBounceReason(reason)}</Typography>
-      {details && <Typography variant="caption" color="text.secondary">{details}</Typography>}
       {reason.suggested_email && (
         <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>
           <strong>Possible Email Typo</strong><br />

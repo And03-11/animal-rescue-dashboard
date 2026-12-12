@@ -64,7 +64,11 @@ it('loads new bounce types and surfaces the typo review from a saved report', as
       snapshot: refreshed ? {
         ...snapshot,
         bounce_reasons_by_delivery_id: {
-          'bounced-id': { status_code: '5.0.0', diagnostic: null, bounce_type: 'unknown' },
+          'bounced-id': {
+            status_code: '5.2.2',
+            diagnostic: '554 5.2.2 mailbox full; STOREDRV.Deliver.Exception:QuotaExceededException',
+            bounce_type: 'soft',
+          },
           'typo-id': { status_code: '5.1.2', diagnostic: null, bounce_type: 'hard', suggested_email: 'reader@gmail.com' },
         },
       } : snapshot,
@@ -116,9 +120,10 @@ it('loads new bounce types and surfaces the typo review from a saved report', as
 
     expect(post).toHaveBeenCalledOnce();
     expect(contacts.textContent).toContain('person@example.org');
-    expect(contacts.textContent).toContain('Unknown Bounce');
-    expect(contacts.textContent).toContain('Permanent delivery failure, reason unspecified.');
-    expect(contacts.textContent).toContain('DSN 5.0.0');
+    expect(contacts.textContent).toContain('Soft Bounce');
+    expect(contacts.textContent).toContain('The mailbox is full.');
+    expect(contacts.textContent).not.toContain('DSN 5.2.2');
+    expect(contacts.textContent).not.toContain('STOREDRV.Deliver.Exception');
     expect(contacts.textContent).not.toContain('legacy@example.org');
     expect(container.textContent).not.toContain('Refresh bounces to load the reasons');
 
@@ -131,13 +136,13 @@ it('loads new bounce types and surfaces the typo review from a saved report', as
     expect(contacts.textContent).toContain('Suggested email: reader@gmail.com');
     expect(contacts.textContent).not.toContain('person@example.org');
 
-    selectFilter('Unknown Bounce', 1);
+    selectFilter('Soft Bounce', 1);
     expect(contacts.textContent).toContain('person@example.org');
     expect(contacts.textContent).not.toContain('reader@gmial.com');
 
     selectFilter('Sent');
     expect(contacts.textContent).not.toContain('person@example.org');
-    expect(contacts.textContent).not.toContain('Permanent delivery failure');
+    expect(contacts.textContent).not.toContain('The mailbox is full.');
     expect(contacts.textContent).toContain('legacy@example.org');
 
     selectFilter('All outcomes');
